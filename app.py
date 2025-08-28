@@ -69,34 +69,67 @@ def get_cache_path(payload: dict) -> str:
 
 def generate_demo_audio(text: str, voice_id: str, emotion: str, speed: float, temperature: float) -> str:
     """Generate demo audio when TTS is not available"""
-    # Generate a simple tone based on text length and emotion
-    duration = min(len(text) * 0.1, 10.0)  # Max 10 seconds
+    # Generate audio that sounds more like speech patterns
+    duration = min(max(len(text) * 0.08, 2.0), 8.0)  # 2-8 seconds based on text length
     sample_rate = 22050
     
-    # Base frequency based on voice
-    base_freq = 220 if "female" in voice_id else 150
+    # Base frequency based on voice (more realistic speech ranges)
+    base_freq = 200 if "female" in voice_id else 120
     
     # Emotion adjustments
     if emotion == "happy":
-        base_freq *= 1.2
+        base_freq *= 1.15
     elif emotion == "sad":
-        base_freq *= 0.8
+        base_freq *= 0.85
     elif emotion == "angry":
         base_freq *= 1.1
     elif emotion == "excited":
-        base_freq *= 1.3
+        base_freq *= 1.25
+    elif emotion == "calm":
+        base_freq *= 0.95
     
-    # Generate sine wave with some variation
+    # Generate time array
     t = np.linspace(0, duration, int(sample_rate * duration))
-    wav = 0.3 * np.sin(2 * np.pi * base_freq * t) * np.exp(-t / duration)
     
-    # Add some variation for more natural sound
-    wav += 0.1 * np.sin(2 * np.pi * base_freq * 1.5 * t)
-    wav *= speed  # Apply speed to amplitude
+    # Create speech-like pattern with multiple frequencies and amplitude modulation
+    # Main tone
+    wav = 0.4 * np.sin(2 * np.pi * base_freq * t)
+    
+    # Add harmonics for richer sound
+    wav += 0.2 * np.sin(2 * np.pi * base_freq * 2 * t)
+    wav += 0.1 * np.sin(2 * np.pi * base_freq * 3 * t)
+    
+    # Add speech-like modulation (amplitude and frequency variations)
+    modulation_freq = 4 + speed  # Varies with speech speed
+    amplitude_mod = 0.3 * np.sin(2 * np.pi * modulation_freq * t)
+    wav = wav * (1 + amplitude_mod)
+    
+    # Add some frequency variation to simulate intonation
+    freq_variation = base_freq * 0.1 * np.sin(2 * np.pi * 0.5 * t)
+    wav += 0.15 * np.sin(2 * np.pi * (base_freq + freq_variation) * t)
+    
+    # Apply speed to the overall pattern
+    if speed != 1.0:
+        # Adjust the modulation frequency based on speed
+        new_length = int(len(wav) / speed)
+        if new_length > 0:
+            wav = np.interp(np.linspace(0, len(wav)-1, new_length), np.arange(len(wav)), wav)
+            t = np.linspace(0, duration/speed, new_length)
+    
+    # Apply envelope to avoid clicks
+    envelope_len = int(0.1 * sample_rate)  # 0.1 second fade in/out
+    envelope = np.ones_like(wav)
+    envelope[:envelope_len] = np.linspace(0, 1, envelope_len)
+    envelope[-envelope_len:] = np.linspace(1, 0, envelope_len)
+    wav = wav * envelope
+    
+    # Normalize and ensure reasonable volume
+    wav = wav / np.max(np.abs(wav)) * 0.7
     
     # Create temporary file
     temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
     sf.write(temp_file.name, wav, sample_rate, subtype="PCM_16")
+    logger.info(f"Generated demo audio: {duration:.1f}s, max amplitude: {np.max(np.abs(wav)):.3f}")
     return temp_file.name
 
 @app.route("/")
