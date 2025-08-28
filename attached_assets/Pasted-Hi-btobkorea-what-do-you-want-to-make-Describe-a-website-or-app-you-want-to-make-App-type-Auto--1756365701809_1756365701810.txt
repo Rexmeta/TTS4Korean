@@ -1,0 +1,245 @@
+Hi btobkorea,
+what do you want to make?
+
+Describe a website or app you want to make…
+App type
+
+Auto
+App theme
+
+
+Pasted--TTS-API-Coqui-XTTS-v2--1756365656830_1756365656832.txt
+좋아—오픈소스만으로, “감정표현이 자연스러운” TTS API를 만드는 실전 루트를 정리해줄게. 결론부터 말하면 Coqui XTTS-v2(+보이스 클로닝) 기반이 제일 현실적이고, 고감정 제어가 필요하면 EmotiVoice나 StyleTTS-2를 곁다리로 쓰는 하이브리드가 좋아.
+
+
+---
+
+0) 모델 선택 요약 (감정·한국어 관점)
+
+Coqui XTTS-v2 (추천): 6초 샘플로 보이스 클로닝, 다국어(한국어 포함), 억양·스타일 전이 강함. 실전 배포/상용화 사례도 많음. 
+
+EmotiVoice: 프롬프트/토큰으로 happy/sad/angry 등 명시적 감정 제어가 쉬움(주로 중/영). 웹 UI·배치툴 동봉. 
+
+StyleTTS-2: 스타일 디퓨전 기반, 자연스러운 운율·감정이 뛰어난 연구계 SOTA급. 다만 세팅이 무겁고 논문 코드 성격. 
+
+Bark: 감탄/웃음·한숨 등 비언어 음향까지 생성 가능. 감정 풍부하지만 세밀 제어는 제한적. 
+
+Piper: 초경량·저지연이 장점이지만 한국어/감정 표현은 아직 빈약(KO 지원 이슈 多). 실전 감정용으로는 비추천. 
+
+
+> 추천 스택: “XTTS-v2(메인) + 필요 시 EmotiVoice(감정 태그) / Bark(비언어 효과)” 라우팅
+
+
+
+
+---
+
+1) API 디자인 (최소 사양)
+
+POST /tts
+입력: { text, voice_id, emotion, speed, format }
+출력: audio/mpeg 또는 audio/wav
+
+GET /voices (보이스/감정 preset 제공)
+
+보안/운영: API Key, 2,000자 제한, rate limit, 디스크 캐시(해시 키)
+
+
+
+---
+
+2) Quickstart: XTTS-v2로 바로 API 띄우기 (FastAPI)
+
+# app_xtts.py
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import StreamingResponse, JSONResponse
+import os, io, json, hashlib, soundfile as sf, torch
+from TTS.api import TTS
+
+API_KEY = os.getenv("MY_TTS_API_KEY", "dev-key")
+CACHE = "./cache"; os.makedirs(CACHE, exist_ok=True)
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+MODEL = "tts_models/multilingual/multi-dataset/xtts_v2"  # XTTS-v2
+tts = TTS(MODEL).to(device)
+
+VOICES = [
+  {"id":"ko_female_base","desc":"Korean female (base)"},
+  {"id":"ko_male_base","desc":"Korean male (base)"},
+  # 보이스 클로닝: 사전 등록된 레퍼런스 wav 경로를 매핑해두기
+]
+
+EMOTIONS = {
+  "neutral": {"speed":1.0, "temperature":0.7},
+  "happy":   {"speed":1.02, "temperature":0.9},
+  "sad":     {"speed":0.95, "temperature":0.6},
+  "angry":   {"speed":1.05, "temperature":0.95},
+}
+
+def cpath(payload):
+  key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+  return os.path.join(CACHE, key + ".wav")
+
+app = FastAPI()
+
+@app.get("/voices")
+def voices(): return {"voices": VOICES, "emotions": list(EMOTIONS.keys())}
+
+@app.post("/tts")
+def tts_api(body: dict, authorization: str = Header(None)):
+  if not (authorization or "").startswith("Bearer "): raise HTTPException(401, "Missing Authorization")
+  if authorization.split(" ",1)[1].strip() != API_KEY: raise HTTPException(403, "Invalid API key")
+
+  text = (body.get("text") or "").strip()
+  if not text: raise HTTPException(400, "text is required")
+  if len(text) > 2000: raise HTTPException(413, "text too long")
+
+  voice_id = body.get("voice_id", "ko_female_base")
+  emotion  = body.get("emotion", "neutral")
+  speed    = float(body.get("speed", EMOTIONS.get(emotion, {}).get("speed", 1.0)))
+  temp     = float(body.get("temperature", EMOTIONS.get(emotion, {}).get("temperature", 0.7)))
+  ref_wav  = body.get("reference_wav")  # (선택) 보이스 클로닝용
+
+  payload = {"text":text, "voice_id":voice_id, "emotion":emotion, "speed":speed, "temp":temp, "ref":bool(ref_wav)}
+  cp = cpath(payload)
+  if os.path.exists(cp): return StreamingResponse(open(cp,"rb"), media_type="audio/wav")
+
+  # XTTS: language="ko", speaker=보이스/클론, speed, temperature(운율 다양성) 등
+  wav = tts.tts(
+    text=text, language="ko",
+    speaker=voice_id if not ref_wav else None,
+    speaker_wav=ref_wav,  # 레퍼런스 음성 넣으면 클로닝+감정/스타일 전이
+    speed=speed, temperature=temp
+  )
+  sf.write(cp, wav, 22050, subtype="PCM_16")
+  return StreamingResponse(open(cp,"rb"), media_type="audio/wav")
+
+# 설치/실행
+pip install fastapi uvicorn TTS torch torchaudio soundfile
+export MY_TTS_API_KEY="your-api-key"
+uvicorn app_xtts:app --host 0.0.0.0 --port 8000
+
+XTTS-v2는 한국어 포함 17개 언어·보이스 클로닝·감정/스타일 전이가 강점. 
+
+
+
+---
+
+3) “감정표현” 품질을 올리는 3가지 비법
+
+1. 레퍼런스 음성 + 프롬프트 스타일링 (XTTS)
+
+
+
+같은 문장이라도 감정이 담긴 3~6초 샘플을 speaker_wav로 주면 감정/운율이 전이됨.
+
+문장 자체에 감정 힌트 텍스트를 곁들임:
+
+[행복한 톤][밝게, 말끝에 상승 억양] … → 실제로 운율 변화에 도움(경험칙).
+
+모델의 temperature(운율 다양성)·speed를 감정별 preset로 노출.
+
+
+
+2. 명시적 감정 토큰/프롬프트 (EmotiVoice)
+
+
+
+emotion="happy|sad|angry|excited" 등 파라미터 제공 → 손쉬운 감정 스위칭.
+
+EmotiVoice를 별도 컨테이너로 띄우고 API 게이트웨이에서 /tts?engine=emoti로 라우팅. 
+
+
+3. 고급 스타일 디퓨전 파이프라인 (StyleTTS-2)
+
+
+
+긴 문서 낭독 등에서 자연스러운 문맥적 억양이 필요할 때 효과적.
+
+모델 세팅은 무겁지만, 프리셋 스타일 임베딩을 만들어 두면 감정 일관성이 좋아짐. 
+
+
+
+---
+
+4) 하이브리드 라우팅(실전 운영)
+
+기본: XTTS-v2
+
+emotion ∈ {happy, sad, angry, excited} 명시 요청이거나 강한 표현 요구 ⇒ EmotiVoice
+
+웃음/한숨/감탄 같은 비언어 효과 필요 ⇒ Bark로 한 문장만 대체 생성하여 크로스페이드 믹싱. 
+
+
+> 게이트웨이 레벨에서 engine=auto 일 때 입력을 분석해 엔진을 자동 선택(룰: 감정 키워드, 비언어 태그 등).
+
+
+
+
+---
+
+5) Docker & GPU
+
+# Dockerfile (XTTS API)
+FROM python:3.11-slim
+WORKDIR /app
+RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app_xtts.py ./
+ENV MY_TTS_API_KEY=change-me
+EXPOSE 8000
+CMD ["uvicorn","app_xtts:app","--host","0.0.0.0","--port","8000"]
+
+# requirements.txt
+fastapi
+uvicorn[standard]
+TTS
+torch
+torchaudio
+soundfile
+
+GPU 있으면 --gpus all 로 띄워 지연을 확 줄임.
+
+대량 처리 시 Uvicorn workers + 큐(RQ/Celery) + 디스크 캐시 필수.
+
+
+
+---
+
+6) 품질/지연 최적화 체크리스트
+
+문장 분할(SBD): text를 문장 단위로 쪼개 합성 후 이어붙이면 억양 안정·지연 분산.
+
+숫자·단위 전처리: 12,345 → “만이천삼백사십오”, 3.4kg → “삼 점 사 킬로그램”.
+
+SSML 유사 태그: [pause:300ms], [emph:strong] 같은 커스텀 마크업을 파싱해 speed/temperature와 문장간 무음 삽입.
+
+캐싱: (text, voice, emotion, speed) 해시 키로 WAV/MP3 파일 캐시.
+
+클로닝 샘플 관리: 감정별 샘플(기쁨/슬픔/분노/담담)을 6~10초로 16kHz mono로 정리.
+
+라벨 프리셋: happy_fast, sad_calm 같은 조합 프리셋을 /voices에서 제공.
+
+
+
+---
+
+7) 왜 Piper는 제외?
+
+Piper는 매우 가볍지만, 한국어 지원과 감정 표현이 제한적이라는 이슈가 이어지고 있어 “감정 풍부한 한국어 TTS” 목적엔 적합하지 않음. 
+
+
+---
+
+8) 확장 아이디어
+
+VALL-E-X(제로샷 다국어 클로닝) 연구/실험 슬롯으로 추가—감정은 제한적이지만 장거리 보이스 일관성에 장점. 
+
+학습/미세튜닝: StyleTTS-2로 한국어 감정 음성(예: 공개 감정 데이터셋)로 스타일 임베딩 만들기 → XTTS와 조합.
+
+
+
+---
+
+필요하면 내가 게이트웨이(엔진 자동 선택) + XTTS 컨테이너 + EmotiVoice 컨테이너 기준으로 docker-compose.yml, 헬스체크, 캐시 디렉토리, 예시 프리셋(감정별 speed/temperature/문장분할 규칙)까지 한 번에 만들어 줄게. 어떤 감정 프리셋(예: 밝게/차분하게/격앙/따뜻하게)과 보이스 느낌(여성/남성/나레이션/유튜브 톤)이 필요해?
