@@ -1,0 +1,3 @@
+# This directory can store reference audio files for voice cloning
+# Place 6-10 second WAV files here for voice cloning reference
+# Supported format: 16kHz mono WAV files
